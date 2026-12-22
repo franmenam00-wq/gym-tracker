@@ -14,9 +14,11 @@ from datetime import date
 from typing import Annotated
 from fastapi.security import OAuth2PasswordRequestForm
 from auth import hash_password, verify_password, create_access_token, SECRET_KEY, ALGORITHM
+from fastapi.staticfiles import StaticFiles
 
 # Instancia de la aplicación FastAPI
 app = FastAPI()
+app.mount("/images", StaticFiles(directory="data/repdb/images"), name="images")
 
 # Instancia de OAuth2PasswordBearer para manejar la autenticación mediante tokens JWT
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
@@ -84,33 +86,29 @@ def create_exercise(exercise: ExerciseIn, db: Session = Depends(get_db)):
     db.commit()
     return exercise
 
-# Este endpoint devuelve un JSON con todos los ejercicios almacenados en la base de datos
+# Este endpoint devuelve un JSON con la lista de ejercicios almacenados en la base de datos
 @app.get("/exercises")
-def list_exercises(db: Session = Depends(get_db)):
-    return db.execute(text("SELECT * FROM exercises")).mappings().all()
+def list_exercises(q: str | None = None, body_part: str | None = None,
+                   db: Session = Depends(get_db)):
+    query = ("SELECT id, name, body_part, equipment, primary_muscles, "
+             "image_start, image_peak FROM exercises WHERE 1=1")
+    params = {}
+    if q:
+        query += " AND name LIKE :q"
+        params["q"] = f"%{q}%"
+    if body_part:
+        query += " AND body_part = :bp"
+        params["bp"] = body_part
+    query += " ORDER BY name LIMIT 100"
+    return db.execute(text(query), params).mappings().all()
 
-# Este endpoint envia un objeto JSON que representa un set de un ejercicio y lo agrega a la base de datos
-@app.post("/sessions/{session_id}/sets")
-def add_set(session_id: int, new_set: SetIn,
-            db: Session = Depends(get_db),
-            current_user = Depends(get_current_user)):
-    session = db.execute(
-        text("SELECT id FROM sessions WHERE id = :id AND user_id = :uid"),
-        {"id": session_id, "uid": current_user["id"]},
-    ).first()
-    if session is None:
-        raise HTTPException(status_code=404, detail="Sesión no encontrada")
-    exercise = db.execute(text("SELECT id FROM exercises WHERE id = :id"),
-                          {"id": new_set.exercise_id}).first()
-    if exercise is None:
+@app.get("/exercises/{exercise_id}")
+def get_exercise(exercise_id: int, db: Session = Depends(get_db)):
+    ex = db.execute(text("SELECT * FROM exercises WHERE id = :id"),
+                    {"id": exercise_id}).mappings().first()
+    if ex is None:
         raise HTTPException(status_code=404, detail="Ejercicio no encontrado")
-    db.execute(
-        text("INSERT INTO sets (session_id, exercise_id, reps, weight_kg) "
-             "VALUES (:session_id, :exercise_id, :reps, :weight_kg)"),
-        {"session_id": session_id, **new_set.model_dump()},
-    )
-    db.commit()
-    return new_set
+    return ex
 
 # Este endpoint devuelve un JSON con la información de una sesión de entrenamiento y sus sets asociados
 @app.get("/sessions/{session_id}")
