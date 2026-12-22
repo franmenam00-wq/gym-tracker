@@ -1,6 +1,9 @@
 # ABRIR LA APP fastapi dev main.py
 # SQLAlchemy: libreria que permite gestionar bases de datos SQL desde el código
 # Framework que permite crear APIs en Python de alto rendimiento
+import jwt
+from jwt.exceptions import InvalidTokenError
+from fastapi.security import OAuth2PasswordBearer
 from fastapi import FastAPI, Depends
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -8,6 +11,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from database import get_db
 from datetime import date
+from typing import Annotated
+from fastapi.security import OAuth2PasswordRequestForm
+from auth import hash_password, verify_password, create_access_token, SECRET_KEY, ALGORITHM
 
 # Instancia de la aplicación FastAPI
 app = FastAPI()
@@ -106,3 +112,66 @@ def create_session(session: SessionIn, db: Session = Depends(get_db)):
 def list_sessions(db: Session = Depends(get_db)):
     rows = db.execute(text("SELECT * FROM sessions")).mappings().all()
     return rows
+
+#----------------- Endpoints de autenticación ------------------
+class UserIn(BaseModel):
+    username: str
+    password: str
+
+# Endpoint para registrar un nuevo usuario
+@app.post("/register")
+def register(user: UserIn, db: Session = Depends(get_db)):
+    existing = db.execute(text("SELECT id FROM users WHERE username = :u"),
+                          {"u": user.username}).first()
+    if existing is not None:
+        raise HTTPException(status_code=400, detail="Ese usuario ya existe")
+    db.execute(
+        text("INSERT INTO users (username, password_hash) VALUES (:u, :h)"),
+        {"u": user.username, "h": hash_password(user.password)},
+    )
+    db.commit()
+    return {"message": "Usuario creado"}
+
+# Endpoint para iniciar sesión y obtener un token de acceso
+@app.post("/token")
+def login(form: Annotated[OAuth2PasswordRequestForm, Depends()],
+          db: Session = Depends(get_db)):
+    row = db.execute(
+        text("SELECT username, password_hash FROM users WHERE username = :u"),
+        {"u": form.username},
+    ).mappings().first()
+    if row is None or not verify_password(form.password, row["password_hash"]):
+        raise HTTPException(status_code=401,
+                            detail="Usuario o contraseña incorrectos")
+    return {"access_token": create_access_token(row["username"]),
+            "token_type": "bearer"}
+
+# Instancia de OAuth2PasswordBearer para manejar la autenticación mediante tokens JWT
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+# Función para obtener el usuario actual a partir del token de acceso
+def get_current_user(token: Annotated[str, Depends(oauth2_scheme)],
+                     db: Session = Depends(get_db)):
+    error = HTTPException(status_code=401, detail="Token no válido",
+                          headers={"WWW-Authenticate": "Bearer"})
+    try:
+        # Decodificar el token JWT y obtener el nombre de usuario
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username = payload.get("sub")
+    except InvalidTokenError:
+        raise error
+    if username is None:
+        raise error
+    # Buscar el usuario en la base de datos a partir del nombre de usuario
+    user = db.execute(
+        text("SELECT id, username FROM users WHERE username = :u"),
+        {"u": username},
+    ).mappings().first()
+    if user is None:
+        raise error
+    return user
+
+# Endpoint para obtener información del usuario actual a partir del token de acceso
+@app.get("/me")
+def me(current_user = Depends(get_current_user)):
+    return current_user
