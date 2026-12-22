@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 # Instancia de la aplicación FastAPI
 app = FastAPI()
+app.mount("/app", StaticFiles(directory="frontend", html=True), name="frontend")
 app.mount("/images", StaticFiles(directory="data/repdb/images"), name="images")
 
 # Instancia de OAuth2PasswordBearer para manejar la autenticación mediante tokens JWT
